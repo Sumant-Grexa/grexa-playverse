@@ -197,6 +197,10 @@ export const games = pgTable(
     startedOn: timestamp("started_on", { withTimezone: true }).notNull(),
     endedOn: timestamp("ended_on", { withTimezone: true }),
     maxScore: integer("max_score").notNull(),
+    brownieOptions: jsonb("brownie_options")
+      .$type<{ name: string; value: number }[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
   },
   (table) => [index("games_started").on(table.tournamentId, table.startedOn)],
 );
@@ -227,6 +231,22 @@ export const browniePoints = pgTable(
     value: integer("value").notNull(),
   },
   (table) => [index("brownie_points_standing").on(table.gameStandingId)],
+);
+
+export const gameParticipants = pgTable(
+  "game_participants",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    gameStandingId: uuid("game_standing_id")
+      .notNull()
+      .references(() => gameStandings.id, { onDelete: "cascade" }),
+    personId: uuid("person_id")
+      .notNull()
+      .references(() => people.id, { onDelete: "cascade" }),
+  },
+  (table) => [
+    uniqueIndex("game_participants_standing_person").on(table.gameStandingId, table.personId),
+  ],
 );
 
 export const activityLog = pgTable(

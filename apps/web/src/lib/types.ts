@@ -122,6 +122,7 @@ export type LeaderboardPayload = {
     startedOn: string;
     endedOn: string | null;
     maxScore: number;
+    brownieOptions: { name: string; value: number }[];
     rows: {
       standingId: string;
       teamId: string;
@@ -129,6 +130,9 @@ export type LeaderboardPayload = {
       logoUrl: string | null;
       score: number;
       brownies: { id: string; name: string; value: number }[];
+      /** Captain and current squad, plus anyone already marked as played. */
+      roster: { personId: string; name: string; isCaptain: boolean }[];
+      playedPersonIds: string[];
       total: number;
     }[];
   }[];

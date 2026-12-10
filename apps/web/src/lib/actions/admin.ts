@@ -429,11 +429,18 @@ export async function createGameAction(formData: FormData): Promise<ActionResult
   try {
     await assertAdmin();
     const endedRaw = String(formData.get("endedOn") ?? "").trim();
+    const optionNames = formData.getAll("brownieName").map((value) => String(value));
+    const optionValues = formData.getAll("brownieValue").map((value) => String(value).trim());
+    const brownieOptions = optionNames.map((name, index) => ({
+      name,
+      value: optionValues[index] === "" ? Number.NaN : Number(optionValues[index]),
+    }));
     await createGame({
       name: String(formData.get("name") ?? ""),
       startedOn: new Date(String(formData.get("startedOn") ?? "")),
       endedOn: endedRaw ? new Date(endedRaw) : null,
       maxScore: Number(formData.get("maxScore")),
+      brownieOptions,
     });
     refresh();
     return { ok: true, message: "Game added." };
@@ -446,6 +453,7 @@ export async function saveGameAction(input: {
   gameId: string;
   scores: { standingId: string; score: number }[];
   brownies: { standingId: string; name: string; value: number }[];
+  participants: { standingId: string; personIds: string[] }[];
 }): Promise<ActionResult> {
   try {
     await assertAdmin();

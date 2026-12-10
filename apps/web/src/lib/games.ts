@@ -1,21 +1,71 @@
 import {
   activityLog,
   browniePoints,
+  captaincies,
+  gameParticipants,
   gameStandings,
   games,
   getDb,
+  people,
+  squadMembers,
+  tournamentPlayers,
   tournamentTeams,
   tournaments,
 } from "@playverse/db";
-import { and, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+
+type Db = ReturnType<typeof getDb>;
+type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+export type RosterEntry = { personId: string; name: string; isCaptain: boolean };
+
+/** Current captain plus current squad of each team: the people who can be marked as having played. */
+export async function loadTeamRosters(db: Db | Tx, teamIds: string[]) {
+  const rosters = new Map<string, RosterEntry[]>();
+  if (teamIds.length === 0) return rosters;
+  const captainRows = await db
+    .select({ teamId: captaincies.tournamentTeamId, personId: people.id, name: people.name })
+    .from(captaincies)
+    .innerJoin(people, eq(people.id, captaincies.personId))
+    .where(and(inArray(captaincies.tournamentTeamId, teamIds), isNull(captaincies.endedAt)));
+  const squadRows = await db
+    .select({ teamId: squadMembers.tournamentTeamId, personId: people.id, name: people.name })
+    .from(squadMembers)
+    .innerJoin(tournamentPlayers, eq(tournamentPlayers.id, squadMembers.tournamentPlayerId))
+    .innerJoin(people, eq(people.id, tournamentPlayers.personId))
+    .where(and(inArray(squadMembers.tournamentTeamId, teamIds), isNull(squadMembers.leftAt)))
+    .orderBy(asc(people.name));
+  for (const row of captainRows) {
+    rosters.set(row.teamId, [{ personId: row.personId, name: row.name, isCaptain: true }]);
+  }
+  for (const row of squadRows) {
+    const list = rosters.get(row.teamId) ?? [];
+    if (list.some((entry) => entry.personId === row.personId)) continue;
+    list.push({ personId: row.personId, name: row.name, isCaptain: false });
+    rosters.set(row.teamId, list);
+  }
+  return rosters;
+}
 
 export async function createGame(input: {
   name: string;
   startedOn: Date;
   endedOn: Date | null;
   maxScore: number;
+  brownieOptions: { name: string; value: number }[];
 }) {
   if (!input.name.trim()) throw new Error("Name the game");
+  const brownieOptions = input.brownieOptions
+    .map((option) => ({ name: option.name.trim(), value: option.value }))
+    .filter((option) => option.name);
+  const seen = new Set<string>();
+  for (const option of brownieOptions) {
+    if (!Number.isInteger(option.value)) {
+      throw new Error(`Brownie "${option.name}" needs a whole-number value`);
+    }
+    const key = option.name.toLowerCase();
+    if (seen.has(key)) throw new Error(`Brownie "${option.name}" is listed twice`);
+    seen.add(key);
+  }
   if (!Number.isInteger(input.maxScore) || input.maxScore <= 0) {
     throw new Error("Max score needs to be a whole number above zero");
   }
@@ -42,6 +92,7 @@ export async function createGame(input: {
         startedOn: input.startedOn,
         endedOn: input.endedOn,
         maxScore: input.maxScore,
+        brownieOptions,
       })
       .returning();
     await tx.insert(gameStandings).values(
@@ -57,7 +108,7 @@ export async function createGame(input: {
       action: "game.create",
       entityType: "game",
       entityId: game.id,
-      payload: { name: game.name },
+      payload: { name: game.name, brownieOptions },
     });
   });
 }
@@ -66,6 +117,7 @@ export async function saveGame(input: {
   gameId: string;
   scores: { standingId: string; score: number }[];
   brownies: { standingId: string; name: string; value: number }[];
+  participants: { standingId: string; personIds: string[] }[];
 }) {
   const db = getDb();
   await db.transaction(async (tx) => {
@@ -92,7 +144,16 @@ export async function saveGame(input: {
     const brownieRows = input.brownies.filter(
       (brownie) => brownie.name.trim() && standingIds.has(brownie.standingId),
     );
+    const options = new Map(
+      game.brownieOptions.map((option) => [option.name.toLowerCase(), option]),
+    );
     for (const brownie of brownieRows) {
+      if (options.size > 0) {
+        const option = options.get(brownie.name.trim().toLowerCase());
+        if (!option) throw new Error(`"${brownie.name}" is not a brownie option for this game`);
+        brownie.name = option.name;
+        brownie.value = option.value;
+      }
       if (!Number.isInteger(brownie.value)) {
         throw new Error("Brownie values need to be whole numbers");
       }
@@ -106,6 +167,35 @@ export async function saveGame(input: {
         })),
       );
     }
+
+    const rosters = await loadTeamRosters(
+      tx,
+      standings.map((standing) => standing.tournamentTeamId),
+    );
+    const previous = standingIds.size
+      ? await tx
+          .select()
+          .from(gameParticipants)
+          .where(inArray(gameParticipants.gameStandingId, [...standingIds]))
+      : [];
+    const participantRows: { gameStandingId: string; personId: string }[] = [];
+    for (const entry of input.participants) {
+      const standing = standings.find((item) => item.id === entry.standingId);
+      if (!standing) continue;
+      const allowed = new Set([
+        ...(rosters.get(standing.tournamentTeamId) ?? []).map((member) => member.personId),
+        ...previous.filter((row) => row.gameStandingId === standing.id).map((row) => row.personId),
+      ]);
+      for (const personId of new Set(entry.personIds)) {
+        if (!allowed.has(personId)) throw new Error("A selected player is not on that team");
+        participantRows.push({ gameStandingId: standing.id, personId });
+      }
+      await tx.delete(gameParticipants).where(eq(gameParticipants.gameStandingId, standing.id));
+    }
+    if (participantRows.length > 0) {
+      await tx.insert(gameParticipants).values(participantRows);
+    }
+
     await tx.insert(activityLog).values({
       tournamentId: game.tournamentId,
       actor: "admin",

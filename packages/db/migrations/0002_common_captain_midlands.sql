@@ -1,0 +1,1 @@
+ALTER TABLE "games" ADD COLUMN "brownie_options" jsonb DEFAULT '[]'::jsonb NOT NULL;

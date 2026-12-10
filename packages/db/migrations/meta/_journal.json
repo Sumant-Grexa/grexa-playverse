@@ -15,6 +15,20 @@
       "when": 1793807876489,
       "tag": "0001_supreme_violations",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796889159441,
+      "tag": "0002_common_captain_midlands",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796891949404,
+      "tag": "0003_fuzzy_hobgoblin",
+      "breakpoints": true
     }
   ]
 }

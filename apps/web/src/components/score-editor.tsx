@@ -7,11 +7,36 @@ import { formatWhen } from "@/lib/format";
 import type { LeaderboardPayload } from "@/lib/types";
 
 type DraftBrownie = { key: string; name: string; value: string };
+type DraftOption = { key: string; name: string; value: string };
+
+function blankOption(): DraftOption {
+  return { key: crypto.randomUUID(), name: "", value: "" };
+}
 
 export function ScoreEditor({ initial }: { initial: LeaderboardPayload }) {
   const router = useRouter();
   const [message, setMessage] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [options, setOptions] = useState<DraftOption[]>([]);
+  const [played, setPlayed] = useState<Record<string, string[]>>(() => {
+    const next: Record<string, string[]> = {};
+    for (const game of initial.games) {
+      for (const row of game.rows) next[row.standingId] = row.playedPersonIds;
+    }
+    return next;
+  });
+
+  function togglePlayed(standingId: string, personId: string) {
+    setPlayed((current) => {
+      const list = current[standingId] ?? [];
+      return {
+        ...current,
+        [standingId]: list.includes(personId)
+          ? list.filter((id) => id !== personId)
+          : [...list, personId],
+      };
+    });
+  }
   const [drafts, setDrafts] = useState<Record<string, DraftBrownie[]>>(() => {
     const next: Record<string, DraftBrownie[]> = {};
     for (const game of initial.games) {
@@ -26,21 +51,39 @@ export function ScoreEditor({ initial }: { initial: LeaderboardPayload }) {
     return next;
   });
 
-  async function run(task: () => Promise<{ ok: boolean; error?: string; message?: string }>) {
+  async function run(
+    task: () => Promise<{ ok: boolean; error?: string; message?: string }>,
+  ) {
     setPending(true);
     const result = await task();
     setPending(false);
-    setMessage(result.ok ? (result.message ?? "Saved.") : (result.error ?? "Could not save"));
+    setMessage(
+      result.ok
+        ? (result.message ?? "Saved.")
+        : (result.error ?? "Could not save"),
+    );
     if (result.ok) router.refresh();
+    return result.ok;
+  }
+
+  function updateOption(key: string, patch: Partial<DraftOption>) {
+    setOptions((current) =>
+      current.map((item) => (item.key === key ? { ...item, ...patch } : item)),
+    );
   }
 
   return (
     <div className="mx-auto flex w-full max-w-[1100px] flex-col gap-8 px-4 pb-16">
       <form
         className="arcade-panel p-6"
-        onSubmit={(event) => {
+        onSubmit={async (event) => {
           event.preventDefault();
-          void run(() => createGameAction(new FormData(event.currentTarget)));
+          const form = event.currentTarget;
+          const ok = await run(() => createGameAction(new FormData(form)));
+          if (ok) {
+            form.reset();
+            setOptions([]);
+          }
         }}
       >
         <h1 className="pixel-label text-bid">Scores</h1>
@@ -51,17 +94,83 @@ export function ScoreEditor({ initial }: { initial: LeaderboardPayload }) {
           </label>
           <label>
             Max score
-            <input name="maxScore" required inputMode="numeric" className="field" />
+            <input
+              name="maxScore"
+              required
+              inputMode="numeric"
+              className="field"
+            />
           </label>
           <label>
             Started
-            <input name="startedOn" type="datetime-local" required className="field" />
+            <input
+              name="startedOn"
+              type="datetime-local"
+              required
+              className="field"
+            />
           </label>
           <label>
             Ended
             <input name="endedOn" type="datetime-local" className="field" />
           </label>
         </div>
+        <fieldset className="mt-5 rounded-2xl border border-bid/30 p-4">
+          <legend className="px-2">Brownie point options</legend>
+          <p className="text-sm text-mist/70">
+            Optional. List the brownies teams can earn in this game. When
+            scoring, each team picks from these. Leave empty to allow free-text
+            brownies.
+          </p>
+          <div className="mt-3 space-y-2">
+            {options.map((option, index) => (
+              <div key={option.key} className="flex items-center gap-2">
+                <input
+                  name="brownieName"
+                  value={option.name}
+                  onChange={(event) =>
+                    updateOption(option.key, { name: event.target.value })
+                  }
+                  placeholder={`Brownie ${index + 1} name`}
+                  required
+                  className="field"
+                />
+                <input
+                  name="brownieValue"
+                  value={option.value}
+                  onChange={(event) =>
+                    updateOption(option.key, { value: event.target.value })
+                  }
+                  placeholder="Points"
+                  inputMode="numeric"
+                  required
+                  className="field w-28"
+                />
+                <button
+                  type="button"
+                  aria-label={`Remove brownie ${index + 1}`}
+                  className="text-sm text-danger underline"
+                  onClick={() =>
+                    setOptions((current) =>
+                      current.filter((item) => item.key !== option.key),
+                    )
+                  }
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              className="text-sm underline"
+              onClick={() =>
+                setOptions((current) => [...current, blankOption()])
+              }
+            >
+              Add brownie option
+            </button>
+          </div>
+        </fieldset>
         <button type="submit" disabled={pending} className="btn btn-cyan mt-4">
           Add game
         </button>
@@ -76,7 +185,9 @@ export function ScoreEditor({ initial }: { initial: LeaderboardPayload }) {
           onSubmit={(event) => {
             event.preventDefault();
             const scores = game.rows.map((row) => {
-              const field = new FormData(event.currentTarget).get(`score-${row.standingId}`);
+              const field = new FormData(event.currentTarget).get(
+                `score-${row.standingId}`,
+              );
               return { standingId: row.standingId, score: Number(field) };
             });
             const brownies = game.rows.flatMap((row) =>
@@ -88,16 +199,35 @@ export function ScoreEditor({ initial }: { initial: LeaderboardPayload }) {
                   value: Number(brownie.value),
                 })),
             );
-            void run(() => saveGameAction({ gameId: game.id, scores, brownies }));
+            const participants = game.rows.map((row) => ({
+              standingId: row.standingId,
+              personIds: played[row.standingId] ?? [],
+            }));
+            void run(() =>
+              saveGameAction({
+                gameId: game.id,
+                scores,
+                brownies,
+                participants,
+              }),
+            );
           }}
         >
-          <h2 className="font-sans text-3xl font-semibold text-paper">{game.name}</h2>
+          <h2 className="font-sans text-3xl font-semibold text-paper">
+            {game.name}
+          </h2>
           <p className="mt-2 text-sm text-mist/70">
-            {formatWhen(game.startedOn)} · max {game.maxScore}. Brownie names are free text.
+            {formatWhen(game.startedOn)} · max {game.maxScore}.{" "}
+            {game.brownieOptions.length
+              ? `Brownies: ${game.brownieOptions.map((option) => `${option.name} (${option.value})`).join(", ")}.`
+              : "Brownie names are free text."}
           </p>
           <div className="mt-4 space-y-5">
             {game.rows.map((row) => (
-              <fieldset key={row.standingId} className="rounded-2xl border border-bid/30 p-4">
+              <fieldset
+                key={row.standingId}
+                className="rounded-2xl border border-bid/30 p-4"
+              >
                 <legend className="px-2">{row.teamName}</legend>
                 <label className="block max-w-xs">
                   Score
@@ -108,35 +238,158 @@ export function ScoreEditor({ initial }: { initial: LeaderboardPayload }) {
                     className="field"
                   />
                 </label>
-                <div className="mt-3 space-y-2">
-                  {(drafts[row.standingId] ?? []).map((brownie) => (
-                    <div key={brownie.key} className="flex gap-2">
-                      <input
-                        value={brownie.name}
-                        onChange={(event) =>
-                          setDrafts((current) => ({
+                <div className="mt-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-sm">
+                      Played this match ({(played[row.standingId] ?? []).length}
+                      /{row.roster.length})
+                    </span>
+                    {row.roster.length ? (
+                      <button
+                        type="button"
+                        className="text-sm underline"
+                        onClick={() =>
+                          setPlayed((current) => ({
                             ...current,
-                            [row.standingId]: (current[row.standingId] ?? []).map((item) =>
-                              item.key === brownie.key ? { ...item, name: event.target.value } : item,
-                            ),
+                            [row.standingId]:
+                              (current[row.standingId] ?? []).length ===
+                              row.roster.length
+                                ? []
+                                : row.roster.map((member) => member.personId),
                           }))
                         }
-                        placeholder="Brownie name"
-                        className="field"
-                      />
+                      >
+                        {(played[row.standingId] ?? []).length ===
+                        row.roster.length
+                          ? "Clear all"
+                          : "Select all"}
+                      </button>
+                    ) : null}
+                  </div>
+                  {row.roster.length === 0 ? (
+                    <p className="mt-2 text-sm text-mist/60">
+                      This team has no players yet.
+                    </p>
+                  ) : (
+                    <div className="mt-2 grid gap-x-4 gap-y-1 sm:grid-cols-2 md:grid-cols-3">
+                      {row.roster.map((member) => (
+                        <label
+                          key={member.personId}
+                          className="flex cursor-pointer items-center gap-2 text-sm"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={(played[row.standingId] ?? []).includes(
+                              member.personId,
+                            )}
+                            onChange={() =>
+                              togglePlayed(row.standingId, member.personId)
+                            }
+                          />
+                          <span>
+                            {member.name}
+                            {member.isCaptain ? (
+                              <span className="ml-1 text-mist/60">(C)</span>
+                            ) : null}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div className="mt-3 space-y-2">
+                  {(drafts[row.standingId] ?? []).map((brownie) => (
+                    <div key={brownie.key} className="flex items-center gap-2">
+                      {game.brownieOptions.length ? (
+                        <select
+                          value={brownie.name}
+                          onChange={(event) => {
+                            const option = game.brownieOptions.find(
+                              (item) => item.name === event.target.value,
+                            );
+                            setDrafts((current) => ({
+                              ...current,
+                              [row.standingId]: (
+                                current[row.standingId] ?? []
+                              ).map((item) =>
+                                item.key === brownie.key
+                                  ? {
+                                      ...item,
+                                      name: event.target.value,
+                                      value: String(option?.value ?? 0),
+                                    }
+                                  : item,
+                              ),
+                            }));
+                          }}
+                          className="field"
+                        >
+                          <option value="">Pick a brownie</option>
+                          {!game.brownieOptions.some(
+                            (option) => option.name === brownie.name,
+                          ) && brownie.name ? (
+                            <option value={brownie.name}>
+                              {brownie.name} (not an option)
+                            </option>
+                          ) : null}
+                          {game.brownieOptions.map((option) => (
+                            <option key={option.name} value={option.name}>
+                              {option.name} ({option.value})
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          value={brownie.name}
+                          onChange={(event) =>
+                            setDrafts((current) => ({
+                              ...current,
+                              [row.standingId]: (
+                                current[row.standingId] ?? []
+                              ).map((item) =>
+                                item.key === brownie.key
+                                  ? { ...item, name: event.target.value }
+                                  : item,
+                              ),
+                            }))
+                          }
+                          placeholder="Brownie name"
+                          className="field"
+                        />
+                      )}
                       <input
                         value={brownie.value}
+                        readOnly={game.brownieOptions.length > 0}
                         onChange={(event) =>
                           setDrafts((current) => ({
                             ...current,
-                            [row.standingId]: (current[row.standingId] ?? []).map((item) =>
-                              item.key === brownie.key ? { ...item, value: event.target.value } : item,
+                            [row.standingId]: (
+                              current[row.standingId] ?? []
+                            ).map((item) =>
+                              item.key === brownie.key
+                                ? { ...item, value: event.target.value }
+                                : item,
                             ),
                           }))
                         }
                         inputMode="numeric"
                         className="field w-24"
                       />
+                      <button
+                        type="button"
+                        aria-label="Remove brownie"
+                        className="text-sm text-danger underline"
+                        onClick={() =>
+                          setDrafts((current) => ({
+                            ...current,
+                            [row.standingId]: (
+                              current[row.standingId] ?? []
+                            ).filter((item) => item.key !== brownie.key),
+                          }))
+                        }
+                      >
+                        Remove
+                      </button>
                     </div>
                   ))}
                   <button
@@ -158,7 +411,11 @@ export function ScoreEditor({ initial }: { initial: LeaderboardPayload }) {
               </fieldset>
             ))}
           </div>
-          <button type="submit" disabled={pending} className="btn btn-gold mt-4">
+          <button
+            type="submit"
+            disabled={pending}
+            className="btn btn-gold mt-4"
+          >
             Save scores
           </button>
         </form>

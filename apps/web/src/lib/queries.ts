@@ -6,6 +6,7 @@ import {
   bids,
   browniePoints,
   captaincies,
+  gameParticipants,
   gameStandings,
   games,
   getDb,
@@ -16,6 +17,7 @@ import {
   tournaments,
 } from "@playverse/db";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { loadTeamRosters } from "./games";
 import {
   composition,
   squadProjection,
@@ -558,6 +560,22 @@ export async function getLeaderboard(): Promise<LeaderboardPayload> {
     ? await db.select().from(browniePoints).where(inArray(browniePoints.gameStandingId, standingIds))
     : [];
 
+  const participantRows = standingIds.length
+    ? await db
+        .select({
+          standingId: gameParticipants.gameStandingId,
+          personId: people.id,
+          name: people.name,
+        })
+        .from(gameParticipants)
+        .innerJoin(people, eq(people.id, gameParticipants.personId))
+        .where(inArray(gameParticipants.gameStandingId, standingIds))
+    : [];
+  const rosters = await loadTeamRosters(
+    db,
+    teamRows.map((team) => team.id),
+  );
+
   const browniesByStanding = new Map<string, { id: string; name: string; value: number }[]>();
   for (const brownie of brownieRows) {
     const list = browniesByStanding.get(brownie.gameStandingId) ?? [];
@@ -607,6 +625,13 @@ export async function getLeaderboard(): Promise<LeaderboardPayload> {
         const team = teamById.get(standing.tournamentTeamId);
         const brownies = browniesByStanding.get(standing.id) ?? [];
         const total = standing.score + brownies.reduce((sum, brownie) => sum + brownie.value, 0);
+        const played = participantRows.filter((row) => row.standingId === standing.id);
+        const roster = [...(rosters.get(standing.tournamentTeamId) ?? [])];
+        for (const row of played) {
+          if (!roster.some((member) => member.personId === row.personId)) {
+            roster.push({ personId: row.personId, name: row.name, isCaptain: false });
+          }
+        }
         totals.set(standing.tournamentTeamId, (totals.get(standing.tournamentTeamId) ?? 0) + total);
         return {
           standingId: standing.id,
@@ -615,6 +640,8 @@ export async function getLeaderboard(): Promise<LeaderboardPayload> {
           logoUrl: mediaUrl(team?.logoPath),
           score: standing.score,
           brownies,
+          roster,
+          playedPersonIds: played.map((row) => row.personId),
           total,
         };
       })
@@ -625,6 +652,7 @@ export async function getLeaderboard(): Promise<LeaderboardPayload> {
       startedOn: game.startedOn.toISOString(),
       endedOn: game.endedOn?.toISOString() ?? null,
       maxScore: game.maxScore,
+      brownieOptions: game.brownieOptions ?? [],
       rows,
     };
   });
