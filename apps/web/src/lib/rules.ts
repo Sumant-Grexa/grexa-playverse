@@ -78,9 +78,10 @@ export function bidProblem(amount: number, current: number | null, minBid?: numb
 export const OVER_PURSE_PENALTY = 10;
 
 /**
- * Replays a team's purchases in the order they happened. Every player that joined while the
- * purse was already spent (too little left to open a bid) costs OVER_PURSE_PENALTY points,
- * whatever price the admin assigned. e.g. purse spent on 10 players, 2 more assigned -> -20.
+ * Replays a team's purchases in the order they happened. Every player that joined once the
+ * purse was at zero or below costs OVER_PURSE_PENALTY points, whatever price the admin assigned.
+ * A player bought with money still left (even less than the opening bid) is not penalised.
+ * e.g. purse spent on 10 players, 2 more assigned -> -20.
  */
 export function squadGap(input: {
   /** Prices of the team's won players, oldest first. */
@@ -90,7 +91,7 @@ export function squadGap(input: {
   let balance = openingPurse(input.openingBalance);
   let late = 0;
   for (const amount of input.amounts) {
-    if (outOfMoney(balance)) late += 1;
+    if (balance <= 0) late += 1;
     balance -= amount;
   }
   return late === 0 ? 0 : -late * OVER_PURSE_PENALTY;
