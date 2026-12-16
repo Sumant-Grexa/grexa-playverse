@@ -114,7 +114,10 @@ export type LeaderboardPayload = {
     teamName: string;
     logoUrl: string | null;
     total: number;
+    /** Points lost for players added after the purse ran out (0 or negative). */
     squadGap: number;
+    /** Points the admin added or took off by hand. */
+    adjustment: number;
   }[];
   games: {
     id: string;

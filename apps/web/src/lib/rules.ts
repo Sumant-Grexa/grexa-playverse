@@ -74,18 +74,26 @@ export function bidProblem(amount: number, current: number | null, minBid?: numb
   return null;
 }
 
+/** Leaderboard points lost for each player a team gets after its purse ran out. */
+export const OVER_PURSE_PENALTY = 10;
+
+/**
+ * Replays a team's purchases in the order they happened. Every player that joined while the
+ * purse was already spent (too little left to open a bid) costs OVER_PURSE_PENALTY points,
+ * whatever price the admin assigned. e.g. purse spent on 10 players, 2 more assigned -> -20.
+ */
 export function squadGap(input: {
-  spent: number;
-  squadCount: number;
-  seats: number;
+  /** Prices of the team's won players, oldest first. */
+  amounts: number[];
   openingBalance?: number | null;
 }) {
-  const opening = openingPurse(input.openingBalance);
-  const overspend = Math.max(0, input.spent - opening);
-  const remaining = Math.max(0, input.seats - input.squadCount);
-  const slotPenalty = input.spent >= opening ? remaining * SLOT_VALUE : 0;
-  const lakhs = Math.round((overspend + slotPenalty) / LAKH);
-  return lakhs === 0 ? 0 : -lakhs;
+  let balance = openingPurse(input.openingBalance);
+  let late = 0;
+  for (const amount of input.amounts) {
+    if (outOfMoney(balance)) late += 1;
+    balance -= amount;
+  }
+  return late === 0 ? 0 : -late * OVER_PURSE_PENALTY;
 }
 
 export type MemberFact = { department: string; gender: string };

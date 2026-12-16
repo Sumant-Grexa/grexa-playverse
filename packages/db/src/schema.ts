@@ -101,6 +101,8 @@ export const tournamentTeams = pgTable(
     logoPath: text("logo_path"),
     openingBalance: integer("opening_balance"),
     penalty: integer("penalty"),
+    /** Points the admin adds to (or takes off) the team's main leaderboard total. */
+    scoreAdjustment: integer("score_adjustment").notNull().default(0),
     sortOrder: integer("sort_order").notNull().default(0),
   },
   (table) => [

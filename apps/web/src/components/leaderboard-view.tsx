@@ -56,8 +56,17 @@ export function LeaderboardView({ initial }: { initial: LeaderboardPayload }) {
                     {team.total}
                   </span>
                 </div>
-                {team.squadGap < 0 ? (
-                  <p className="mb-2 text-sm text-mist/70">Squad gap {team.squadGap}</p>
+                {team.squadGap < 0 || team.adjustment !== 0 ? (
+                  <p className="mb-2 text-sm text-mist/70">
+                    {[
+                      team.squadGap < 0 ? `Over-purse picks ${team.squadGap}` : null,
+                      team.adjustment !== 0
+                        ? `Adjustment ${team.adjustment > 0 ? "+" : ""}${team.adjustment}`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
                 ) : null}
                 {team.total > 0 ? <Bar value={team.total} scale={board.scale} /> : null}
               </li>

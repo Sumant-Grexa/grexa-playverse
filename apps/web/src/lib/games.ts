@@ -113,6 +113,71 @@ export async function createGame(input: {
   });
 }
 
+export async function saveScoreAdjustments(input: {
+  adjustments: { teamId: string; adjustment: number }[];
+}) {
+  for (const item of input.adjustments) {
+    if (!Number.isInteger(item.adjustment)) {
+      throw new Error("Adjustments need to be whole numbers");
+    }
+  }
+  const db = getDb();
+  await db.transaction(async (tx) => {
+    const [tournament] = await tx
+      .select()
+      .from(tournaments)
+      .where(eq(tournaments.status, "active"))
+      .orderBy(desc(tournaments.createdAt))
+      .limit(1);
+    if (!tournament) throw new Error("There is no live tournament");
+    const teams = await tx
+      .select()
+      .from(tournamentTeams)
+      .where(eq(tournamentTeams.tournamentId, tournament.id));
+    const byId = new Map(teams.map((team) => [team.id, team]));
+    const changes: { team: string; from: number; to: number }[] = [];
+    for (const item of input.adjustments) {
+      const team = byId.get(item.teamId);
+      if (!team) throw new Error("A team is not in the live tournament");
+      if (team.scoreAdjustment === item.adjustment) continue;
+      await tx
+        .update(tournamentTeams)
+        .set({ scoreAdjustment: item.adjustment })
+        .where(eq(tournamentTeams.id, team.id));
+      changes.push({ team: team.name, from: team.scoreAdjustment, to: item.adjustment });
+    }
+    if (changes.length === 0) return;
+    await tx.insert(activityLog).values({
+      tournamentId: tournament.id,
+      actor: "admin",
+      action: "leaderboard.adjust",
+      entityType: "tournament",
+      entityId: tournament.id,
+      payload: { changes },
+    });
+  });
+}
+
+export async function renameGame(input: { gameId: string; name: string }) {
+  const name = input.name.trim();
+  if (!name) throw new Error("Name the game");
+  const db = getDb();
+  await db.transaction(async (tx) => {
+    const [game] = await tx.select().from(games).where(eq(games.id, input.gameId)).limit(1);
+    if (!game) throw new Error("Game not found");
+    if (game.name === name) return;
+    await tx.update(games).set({ name }).where(eq(games.id, game.id));
+    await tx.insert(activityLog).values({
+      tournamentId: game.tournamentId,
+      actor: "admin",
+      action: "game.rename",
+      entityType: "game",
+      entityId: game.id,
+      payload: { from: game.name, to: name },
+    });
+  });
+}
+
 export async function saveGame(input: {
   gameId: string;
   scores: { standingId: string; score: number }[];

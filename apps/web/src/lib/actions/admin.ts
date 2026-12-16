@@ -12,7 +12,7 @@ import {
   verifySessionToken,
 } from "../auth";
 import { finalizeBid, markUnsold, placeBid, reauctionPlayers, resetTestAuction } from "../auction";
-import { createGame, saveGame } from "../games";
+import { createGame, renameGame, saveGame, saveScoreAdjustments } from "../games";
 import { formatMoney } from "../format";
 import {
   addPlayersFromCsv,
@@ -444,6 +444,33 @@ export async function createGameAction(formData: FormData): Promise<ActionResult
     });
     refresh();
     return { ok: true, message: "Game added." };
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+export async function saveScoreAdjustmentsAction(input: {
+  adjustments: { teamId: string; adjustment: number }[];
+}): Promise<ActionResult> {
+  try {
+    await assertAdmin();
+    await saveScoreAdjustments(input);
+    refresh();
+    return { ok: true, message: "Leaderboard updated." };
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+export async function renameGameAction(input: {
+  gameId: string;
+  name: string;
+}): Promise<ActionResult> {
+  try {
+    await assertAdmin();
+    await renameGame(input);
+    refresh();
+    return { ok: true, message: "Game renamed." };
   } catch (error) {
     return fail(error);
   }

@@ -2,7 +2,12 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { createGameAction, saveGameAction } from "@/lib/actions/admin";
+import {
+  createGameAction,
+  renameGameAction,
+  saveGameAction,
+  saveScoreAdjustmentsAction,
+} from "@/lib/actions/admin";
 import { formatWhen } from "@/lib/format";
 import type { LeaderboardPayload } from "@/lib/types";
 
@@ -13,11 +18,155 @@ function blankOption(): DraftOption {
   return { key: crypto.randomUUID(), name: "", value: "" };
 }
 
+type ActionRun = (
+  task: () => Promise<{ ok: boolean; error?: string; message?: string }>,
+) => Promise<boolean>;
+
+const WHOLE = /^-?\d+$/;
+
+/** Main leaderboard: per-team hand adjustment on top of the over-purse penalty and game points. */
+function TotalsEditor({
+  totals,
+  pending,
+  run,
+}: {
+  totals: LeaderboardPayload["totals"];
+  pending: boolean;
+  run: ActionRun;
+}) {
+  const [draft, setDraft] = useState<Record<string, { adjustment: string; total: string }>>(
+    () =>
+      Object.fromEntries(
+        totals.map((team) => [
+          team.teamId,
+          { adjustment: String(team.adjustment), total: String(team.total) },
+        ]),
+      ),
+  );
+
+  // Everything except the hand adjustment: over-purse penalty plus game points.
+  const base = (team: LeaderboardPayload["totals"][number]) => team.total - team.adjustment;
+
+  function setAdjustment(team: LeaderboardPayload["totals"][number], text: string) {
+    setDraft((current) => ({
+      ...current,
+      [team.teamId]: {
+        adjustment: text,
+        total: WHOLE.test(text.trim())
+          ? String(base(team) + Number(text))
+          : current[team.teamId]?.total ?? "",
+      },
+    }));
+  }
+
+  function setTotal(team: LeaderboardPayload["totals"][number], text: string) {
+    setDraft((current) => ({
+      ...current,
+      [team.teamId]: {
+        total: text,
+        adjustment: WHOLE.test(text.trim())
+          ? String(Number(text) - base(team))
+          : current[team.teamId]?.adjustment ?? "",
+      },
+    }));
+  }
+
+  if (totals.length === 0) return null;
+
+  return (
+    <form
+      className="arcade-panel p-6"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const adjustments: { teamId: string; adjustment: number }[] = [];
+        for (const team of totals) {
+          const text = (draft[team.teamId]?.adjustment ?? "").trim() || "0";
+          if (!WHOLE.test(text)) {
+            void run(async () => ({
+              ok: false,
+              error: `${team.teamName}: the adjustment needs to be a whole number`,
+            }));
+            return;
+          }
+          adjustments.push({ teamId: team.teamId, adjustment: Number(text) });
+        }
+        void run(() => saveScoreAdjustmentsAction({ adjustments }));
+      }}
+    >
+      <h2 className="pixel-label text-bid">Main leaderboard</h2>
+      <p className="mt-2 text-sm text-mist/70">
+        Change a team&apos;s adjustment, or type the total you want and the adjustment is worked
+        out for you. Game scores saved later still add on top.
+      </p>
+      <div className="mt-4 overflow-x-auto">
+        <table className="w-full text-left text-sm">
+          <thead className="text-mist/70">
+            <tr>
+              <th className="py-2 pr-3 font-normal">Team</th>
+              <th className="py-2 pr-3 font-normal">Over-purse</th>
+              <th className="py-2 pr-3 font-normal">Games</th>
+              <th className="py-2 pr-3 font-normal">Adjustment</th>
+              <th className="py-2 font-normal">Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            {totals.map((team) => (
+              <tr key={team.teamId} className="border-t border-bid/20">
+                <td className="py-2 pr-3 text-paper">{team.teamName}</td>
+                <td className={`py-2 pr-3 ${team.squadGap < 0 ? "text-danger" : ""}`}>
+                  {team.squadGap}
+                </td>
+                <td className="py-2 pr-3">{base(team) - team.squadGap}</td>
+                <td className="py-2 pr-3">
+                  <input
+                    aria-label={`${team.teamName} adjustment`}
+                    value={draft[team.teamId]?.adjustment ?? ""}
+                    onChange={(event) => setAdjustment(team, event.target.value)}
+                    inputMode="numeric"
+                    className="field w-24"
+                  />
+                </td>
+                <td className="py-2">
+                  <input
+                    aria-label={`${team.teamName} total`}
+                    value={draft[team.teamId]?.total ?? ""}
+                    onChange={(event) => setTotal(team, event.target.value)}
+                    inputMode="numeric"
+                    className="field w-24"
+                  />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <button type="submit" disabled={pending} className="btn btn-gold mt-4">
+        Save leaderboard
+      </button>
+    </form>
+  );
+}
+
 export function ScoreEditor({ initial }: { initial: LeaderboardPayload }) {
   const router = useRouter();
   const [message, setMessage] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [options, setOptions] = useState<DraftOption[]>([]);
+  const [renaming, setRenaming] = useState<Record<string, string>>({});
+
+  function stopRenaming(gameId: string) {
+    setRenaming((current) => {
+      const next = { ...current };
+      delete next[gameId];
+      return next;
+    });
+  }
+
+  async function saveName(gameId: string) {
+    const name = renaming[gameId] ?? "";
+    const ok = await run(() => renameGameAction({ gameId, name }));
+    if (ok) stopRenaming(gameId);
+  }
   const [played, setPlayed] = useState<Record<string, string[]>>(() => {
     const next: Record<string, string[]> = {};
     for (const game of initial.games) {
@@ -74,6 +223,12 @@ export function ScoreEditor({ initial }: { initial: LeaderboardPayload }) {
 
   return (
     <div className="mx-auto flex w-full max-w-[1100px] flex-col gap-8 px-4 pb-16">
+      <TotalsEditor
+        key={initial.totals.map((team) => `${team.teamId}:${team.total}:${team.adjustment}`).join()}
+        totals={initial.totals}
+        pending={pending}
+        run={run}
+      />
       <form
         className="arcade-panel p-6"
         onSubmit={async (event) => {
@@ -213,9 +368,63 @@ export function ScoreEditor({ initial }: { initial: LeaderboardPayload }) {
             );
           }}
         >
-          <h2 className="font-sans text-3xl font-semibold text-paper">
-            {game.name}
-          </h2>
+          {renaming[game.id] !== undefined ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                aria-label="Game name"
+                value={renaming[game.id]}
+                autoFocus
+                onChange={(event) =>
+                  setRenaming((current) => ({
+                    ...current,
+                    [game.id]: event.target.value,
+                  }))
+                }
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void saveName(game.id);
+                  } else if (event.key === "Escape") {
+                    stopRenaming(game.id);
+                  }
+                }}
+                className="field max-w-md"
+              />
+              <button
+                type="button"
+                disabled={pending}
+                className="btn btn-cyan"
+                onClick={() => void saveName(game.id)}
+              >
+                Save name
+              </button>
+              <button
+                type="button"
+                className="text-sm underline"
+                onClick={() => stopRenaming(game.id)}
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-baseline gap-3">
+              <h2 className="font-sans text-3xl font-semibold text-paper">
+                {game.name}
+              </h2>
+              <button
+                type="button"
+                className="text-sm underline"
+                onClick={() =>
+                  setRenaming((current) => ({
+                    ...current,
+                    [game.id]: game.name,
+                  }))
+                }
+              >
+                Rename
+              </button>
+            </div>
+          )}
           <p className="mt-2 text-sm text-mist/70">
             {formatWhen(game.startedOn)} · max {game.maxScore}.{" "}
             {game.brownieOptions.length
@@ -224,12 +433,26 @@ export function ScoreEditor({ initial }: { initial: LeaderboardPayload }) {
           </p>
           <div className="mt-4 space-y-5">
             {game.rows.map((row) => (
-              <fieldset
+              <details
                 key={row.standingId}
-                className="rounded-2xl border border-bid/30 p-4"
+                className="group rounded-2xl border border-bid/30 p-4"
               >
-                <legend className="px-2">{row.teamName}</legend>
-                <label className="block max-w-xs">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-3">
+                  <span className="flex items-center gap-2">
+                    <span
+                      aria-hidden
+                      className="inline-block transition-transform group-open:rotate-90"
+                    >
+                      ▸
+                    </span>
+                    {row.teamName}
+                  </span>
+                  <span className="text-sm text-mist/70">
+                    Score {row.score} · Total {row.total} · Played{" "}
+                    {(played[row.standingId] ?? []).length}/{row.roster.length}
+                  </span>
+                </summary>
+                <label className="mt-4 block max-w-xs">
                   Score
                   <input
                     name={`score-${row.standingId}`}
@@ -408,7 +631,7 @@ export function ScoreEditor({ initial }: { initial: LeaderboardPayload }) {
                     Add brownie
                   </button>
                 </div>
-              </fieldset>
+              </details>
             ))}
           </div>
           <button

@@ -33,7 +33,6 @@ import {
   teamSeats,
 } from "./rules";
 import { isUuid } from "./format";
-import { auctionPool } from "./pool";
 import { mediaUrl } from "./uploads";
 import type {
   LeaderboardPayload,
@@ -535,6 +534,22 @@ async function lastSeasonSale(db: Database, previousTournamentId: string | null,
   };
 }
 
+/** Each team's won-player prices, oldest first, for replaying when its purse ran out. */
+async function wonAmountsByTeam(db: Database, tournamentId: string) {
+  const rows = await db
+    .select({ teamId: bids.tournamentTeamId, amount: bids.amount })
+    .from(bids)
+    .where(and(eq(bids.tournamentId, tournamentId), eq(bids.status, "won")))
+    .orderBy(asc(bids.createdAt));
+  const byTeam = new Map<string, number[]>();
+  for (const row of rows) {
+    const list = byTeam.get(row.teamId) ?? [];
+    list.push(row.amount);
+    byTeam.set(row.teamId, list);
+  }
+  return byTeam;
+}
+
 export async function getLeaderboard(): Promise<LeaderboardPayload> {
   const tournament = await getActiveTournament();
   if (!tournament) {
@@ -584,39 +599,19 @@ export async function getLeaderboard(): Promise<LeaderboardPayload> {
   }
 
   const teamById = new Map(teamRows.map((team) => [team.id, team]));
-  const spentRows = await db
-    .select({
-      teamId: bids.tournamentTeamId,
-      spent: sql<number>`coalesce(sum(${bids.amount}), 0)::int`,
-    })
-    .from(bids)
-    .where(and(eq(bids.tournamentId, tournament.id), eq(bids.status, "won")))
-    .groupBy(bids.tournamentTeamId);
-  const spentByTeam = new Map(spentRows.map((row) => [row.teamId, Number(row.spent)]));
-  const squadRows = await db
-    .select({ teamId: squadMembers.tournamentTeamId })
-    .from(squadMembers)
-    .innerJoin(tournamentTeams, eq(tournamentTeams.id, squadMembers.tournamentTeamId))
-    .where(and(eq(tournamentTeams.tournamentId, tournament.id), isNull(squadMembers.leftAt)));
-  const squadCount = new Map<string, number>();
-  for (const row of squadRows) squadCount.set(row.teamId, (squadCount.get(row.teamId) ?? 0) + 1);
-  const [poolRow] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(tournamentPlayers)
-    .where(auctionPool(tournament.id));
-  const seats = seatPlan(Number(poolRow?.count ?? 0), teamRows.length).base;
+  const amountsByTeam = await wonAmountsByTeam(db, tournament.id);
   const gaps = new Map(
     teamRows.map((team) => [
       team.id,
       squadGap({
-        spent: spentByTeam.get(team.id) ?? 0,
-        squadCount: squadCount.get(team.id) ?? 0,
-        seats,
+        amounts: amountsByTeam.get(team.id) ?? [],
         openingBalance: team.openingBalance,
       }),
     ]),
   );
-  const totals = new Map<string, number>(teamRows.map((team) => [team.id, gaps.get(team.id) ?? 0]));
+  const totals = new Map<string, number>(
+    teamRows.map((team) => [team.id, (gaps.get(team.id) ?? 0) + team.scoreAdjustment]),
+  );
 
   const gamePayload = gameRows.map((game) => {
     const rows = standingRows
@@ -669,6 +664,7 @@ export async function getLeaderboard(): Promise<LeaderboardPayload> {
       logoUrl: mediaUrl(team.logoPath),
       total: totals.get(team.id) ?? 0,
       squadGap: gaps.get(team.id) ?? 0,
+      adjustment: team.scoreAdjustment,
     })),
     games: gamePayload,
   };
@@ -729,7 +725,8 @@ export async function getTournamentDesk(selectedId?: string): Promise<Tournament
       amount: bids.amount,
     })
     .from(bids)
-    .where(and(eq(bids.tournamentId, tournament.id), eq(bids.status, "won")));
+    .where(and(eq(bids.tournamentId, tournament.id), eq(bids.status, "won")))
+    .orderBy(asc(bids.createdAt));
 
   const spentRows = await db
     .select({
@@ -757,10 +754,6 @@ export async function getTournamentDesk(selectedId?: string): Promise<Tournament
     .orderBy(asc(tournamentPlayers.auctionOrder), asc(people.name));
 
   const captainPersonIds = new Set(captains.map((captain) => captain.personId));
-  const seats = seatPlan(
-    playerRows.filter((player) => !captainPersonIds.has(player.personId)).length,
-    teams.length,
-  ).base;
   const activity = await db
     .select()
     .from(activityLog)
@@ -795,9 +788,9 @@ export async function getTournamentDesk(selectedId?: string): Promise<Tournament
           captainGender: captain ? memberFact(captain.formAnswers).gender : "",
           captainDepartment: captain ? memberFact(captain.formAnswers).department : "",
           squadGap: squadGap({
-            spent,
-            squadCount: roster.length,
-            seats,
+            amounts: wonBids
+              .filter((bid) => bid.teamId === team.id)
+              .map((bid) => bid.amount),
             openingBalance: team.openingBalance,
           }),
           checks: squadChecks([
